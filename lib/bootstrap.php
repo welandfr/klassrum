@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 define('APP_DIR', dirname(__DIR__));
 const APP_NAME = 'Klassrum';
-const APP_REPO = 'https://github.com/welandfr/github-klassrum';
+const APP_REPO = 'https://github.com/welandfr/klassrum';
 // PHP's built-in server (local dev, see dev/router.php) runs without TLS.
 define('IS_DEV_SERVER', PHP_SAPI === 'cli-server');
 // Prefer a config dir outside the web root (~/classroom-config) when it exists.

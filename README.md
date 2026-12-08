@@ -6,7 +6,7 @@ Requires PHP 8.1+ with `pdo_sqlite` (SQLite 3.37+), `curl` and `openssl`, and SS
 
 ## 1. Deploy
 
-1. Clone the repo to the server, e.g. `git clone https://github.com/welandfr/github-klassrum.git ~/public_html/classroom`, inside the SSO-protected area. The `.htaccess` files block `.git/`, `dev/` and `bin/`.
+1. Clone the repo to the server, e.g. `git clone https://github.com/welandfr/klassrum.git ~/public_html/classroom`, inside the SSO-protected area. The `.htaccess` files block `.git/`, `dev/` and `bin/`.
 2. Create `~/classroom-config/`, one level above `public_html`, writable by the web server. It holds the config and the database.
 3. Copy `config/.env.example` to `~/classroom-config/.env` and set `ADMINS` to your SSO username (comma-separate several).
    - The database is `classroom.sqlite` in the same directory unless `DB_PATH` says otherwise. SQLite also creates `-wal` and `-shm` files next to it, so the directory itself must be writable, not just the file.
@@ -71,7 +71,7 @@ A cron job on the server can pull every pushed commit (`crontab -e`, with the pa
 * * * * * cd ~/public_html/classroom && git pull -q --ff-only
 ```
 
-It is silent when there is nothing to do, so cron only mails output when something failed. The checkout must have no local changes, and its remote must be the HTTPS URL (`git remote set-url origin https://github.com/welandfr/github-klassrum.git`) so pulling needs no key. The first request after a deploy applies its migrations. The About panel shows the deployed commit.
+It is silent when there is nothing to do, so cron only mails output when something failed. The checkout must have no local changes, and its remote must be the HTTPS URL (`git remote set-url origin https://github.com/welandfr/klassrum.git`) so pulling needs no key. The first request after a deploy applies its migrations. The About panel shows the deployed commit.
 
 ## Teachers and main admins
 

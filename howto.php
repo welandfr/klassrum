@@ -49,7 +49,7 @@ echo '<h2 id="team">2. Create or join a team</h2>'
     . '<p>Find your team in the list and click <b>Join</b>. Teams <b>looking for teammates</b> are listed first: join one of them if you '
     . 'don\'t have a team yet. If a classmate reserved a slot for you, Klassrum tells you at the top of the page. '
     . 'A team that has reached the maximum size shows <b>Full</b>, and one whose free slots are reserved for others shows <b>Reserved</b>. '
-    . 'If the team already has its repository, Klassrum asks you to confirm, because you can\'t leave such a team yourself.</p>'
+    . 'If the team already has its repository, Klassrum asks you to confirm, because you get access to it right away.</p>'
     . '<h3>Individual assignments</h3>'
     . $img('individual.png', 'Your repository box with the Create my repository button')
     . '<p>For individual work there are no teams: click <b>Create my repository</b>, and it is created right away. '
@@ -68,7 +68,8 @@ echo '<h2 id="ready">3. Wait for your teammates</h2>'
     . $img('ready-dialog.png', 'Confirmation dialog: Your team has 1 of 2 members. Create the repository now?')
     . '<p>The repository is named after the assignment and the members\' Arcada usernames, in the order they joined. '
     . 'The name doesn\'t change later. Students who join afterwards still get access.</p>'
-    . '<p>Joined the wrong team? Click <b>Leave team</b>. This works until the repository has been created; after that, ask your teacher.</p>';
+    . '<p>Joined the wrong team? Click <b>Leave team</b>. This works until you have committed something to the team\'s repository; '
+    . 'after that, ask your teacher. If you are the only member, the team is removed, together with its repository if it is still unused.</p>';
 
 echo '<h2 id="invite">4. Accept the invitation on GitHub</h2>'
     . $img('repo-created.png', 'Team page with the repository link and the Accept your invitation link')
@@ -97,7 +98,8 @@ echo '<h2 id="problems">Problems</h2><dl>'
     . '<dt><b>“Your GitHub invitation could not be sent.”</b></dt>'
     . '<dd>Contact your teacher, who can send it again.</dd>'
     . '<dt><b>I am in the wrong team.</b></dt>'
-    . '<dd>Click <b>Leave team</b> while the team has no repository yet. Otherwise, ask your teacher to move you.</dd>'
+    . '<dd>Click <b>Leave team</b>. This works as long as you haven\'t committed anything to the team\'s repository. '
+    . 'Otherwise, ask your teacher to move you.</dd>'
     . '<dt><b>“This assignment is closed.”</b></dt>'
     . '<dd>The teacher has stopped new teams and joins. Contact your teacher.</dd>'
     . '</dl>';

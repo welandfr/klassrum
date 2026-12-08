@@ -204,20 +204,115 @@ function join_team(array $a, array $user, int $teamId): void
     }
 }
 
-/** Leaves the student's team while it has no repo yet; the team is removed when its last member leaves. */
-function leave_team(array $a, string $sso): void
+/**
+ * Leaves the student's team; returns the message to show. The team is removed when its last
+ * member leaves. Once the repo exists, this only works while the student has done no work in
+ * it; a last member then also needs the repo to be unused, and it is deleted on GitHub.
+ * If GitHub can't be read or changed, the student stays in the team.
+ */
+function leave_team(array $a, array $user): string
 {
-    tx(function () use ($a, $sso): void {
+    $sso = $user['sso_user'];
+    ignore_user_abort(true);  // finish even if the student closes the page
+    $team = tx(function () use ($a, $sso): ?array {
         $team = my_team((int) $a['id'], $sso);
         if (!$team) {
             throw new UserError('You are not in a team for this assignment.');
         }
-        if ($team['repo_url'] !== null || $team['creating_since'] !== null) {
-            throw new UserError('The team already has its repository, so you can\'t leave it yourself. Ask the teacher.');
+        if ($team['repo_url'] !== null) {
+            return $team;  // needs GitHub calls, which run outside the transaction
+        }
+        if ($team['creating_since'] !== null) {
+            throw new UserError('The team\'s repository is being created. Try again in a moment.');
         }
         q('DELETE FROM team_members WHERE team_id = ? AND sso_user = ?', [$team['id'], $sso]);
         q('DELETE FROM teams WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = ?)', [$team['id'], $team['id']]);
+        return null;
     });
+    if ($team === null) {
+        return 'You left the team.';
+    }
+    if ((int) $a['max_team_size'] <= 1) {
+        throw new UserError('This is your own repository, so there is no team to leave. Ask the teacher for changes.');
+    }
+    $teamId = (int) $team['id'];
+    if (has_repo_work($team, $user['github_login'])) {
+        throw new UserError('You have already committed to the team\'s repository, so you can\'t leave the team yourself. Ask the teacher.');
+    }
+    if (array_column(team_members($teamId), 'sso_user') !== [$sso]) {
+        if (remove_member($teamId, $sso, false) !== null) {
+            throw new UserError('Your access to the repository could not be removed on GitHub, so you are still in the team. '
+                . 'Try again, or ask the teacher.');
+        }
+        return 'You left the team.';
+    }
+    // The last member: the team goes, and so does its repo, unless someone else worked in it.
+    if (has_repo_work($team)) {
+        throw new UserError('The team\'s repository has commits by others, so it can\'t be removed. Ask the teacher.');
+    }
+    // Someone may have joined during the checks: then the repo is theirs too.
+    if (array_column(team_members($teamId), 'sso_user') !== [$sso]) {
+        throw new UserError('Someone just joined your team. Reload the page and try again.');
+    }
+    $error = delete_repo($team);
+    if ($error !== null) {
+        error_log("classroom: could not delete {$team['org']}/{$team['repo_name']}: $error");
+        throw new UserError('The team\'s unused repository could not be deleted, so you are still in the team. Ask the teacher.');
+    }
+    delete_team($teamId);
+    return 'You left the team, and its unused repository was deleted.';
+}
+
+/**
+ * Whether work has been done in the team's repo: by the given GitHub user (a push of their own
+ * to any branch, or a commit they authored on any branch, e.g. pushed by a teammate), or
+ * without a login, a push by any user. Creating the repo from the template is done by the app,
+ * so it doesn't count. A repo that no longer exists has no work. Throws UserError if GitHub
+ * can't be read, so a failed request never looks like an unused repo.
+ */
+function has_repo_work(array $team, ?string $githubLogin = null): bool
+{
+    $org = $team['org'];
+    $repo = '/repos/' . rawurlencode($org) . '/' . rawurlencode($team['repo_name']);
+    try {
+        [$s, $pushes] = gh($org, 'GET', "$repo/activity?per_page=100" . ($githubLogin !== null ? '&actor=' . rawurlencode($githubLogin) : ''));
+        if ($s === 404) {
+            return false;
+        }
+        if ($s !== 200) {
+            throw gh_error('Could not read the repository\'s activity', $s, $pushes);
+        }
+        foreach ($pushes as $p) {
+            if ($githubLogin !== null || ($p['actor']['type'] ?? null) === 'User') {
+                return true;
+            }
+        }
+        if ($githubLogin === null) {
+            return false;
+        }
+        [$s, $branches] = gh($org, 'GET', "$repo/branches?per_page=100");
+        if ($s !== 200) {
+            throw gh_error('Could not read the repository\'s branches', $s, $branches);
+        }
+        $paths = [];
+        foreach ($branches as $b) {
+            $paths[] = "$repo/commits?per_page=1&author=" . rawurlencode($githubLogin) . '&sha=' . rawurlencode($b['commit']['sha']);
+        }
+        foreach ($paths ? gh_get_many($org, $paths) : [] as [$s, $commits]) {
+            if ($s === 200 && $commits) {
+                return true;
+            }
+            if ($s !== 200 && $s !== 409) {  // 409: the repo is empty
+                throw gh_error('Could not read the repository\'s commits', $s, $commits);
+            }
+        }
+        return false;
+    } catch (UserError $e) {
+        throw $e;
+    } catch (RuntimeException $e) {
+        error_log('classroom: ' . $e);
+        throw new UserError('Could not check the repository on GitHub, so you are still in the team. Try again, or ask the teacher.');
+    }
 }
 
 /**
@@ -333,10 +428,11 @@ function invite_member(int $teamId, string $sso): bool
 
 /**
  * Removes a student from a team: on GitHub (collaborator access and any pending invitation)
- * and in the app. The app side always happens, so the student is free to join another team;
- * returns the GitHub error, if any, for the admin to fix by hand.
+ * and in the app. Returns the GitHub error, if any. With $force, the app side happens even
+ * then, so the student is free to join another team and the admin fixes GitHub by hand;
+ * without it, the student stays in the team.
  */
-function remove_member(int $teamId, string $sso): ?string
+function remove_member(int $teamId, string $sso, bool $force = true): ?string
 {
     $row = q('SELECT t.org, t.repo_name, t.repo_url, u.github_id, u.github_login, m.invite_status
               FROM team_members m JOIN teams t ON t.id = m.team_id LEFT JOIN users u ON u.sso_user = m.sso_user
@@ -368,7 +464,9 @@ function remove_member(int $teamId, string $sso): ?string
             $error = $e->getMessage();
         }
     }
-    q('DELETE FROM team_members WHERE team_id = ? AND sso_user = ?', [$teamId, $sso]);
+    if ($error === null || $force) {
+        q('DELETE FROM team_members WHERE team_id = ? AND sso_user = ?', [$teamId, $sso]);
+    }
     return $error;
 }
 

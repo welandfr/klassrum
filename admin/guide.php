@@ -123,6 +123,7 @@ echo '<h2 id="problems">Problems</h2><dl>'
     . '<dd>They haven\'t accepted the invitation yet, or they are logged in to another GitHub account. Invitations expire after 7 days; '
     . '<b>Changed on GitHub</b> then offers to update the app, and <b>Retry failed invitations</b> sends a new one.</dd>'
     . '<dt><b>A student is in the wrong team.</b></dt>'
-    . '<dd>Before the repository exists, they can leave the team themselves. Afterwards, <b>remove</b> them, and they can join another team.</dd>'
+    . '<dd>They can leave the team themselves until they have committed something to its repository; a last member\'s unused repository '
+    . 'is then deleted. Afterwards, <b>remove</b> them, and they can join another team.</dd>'
     . '</dl>';
 page_end();

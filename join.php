@@ -33,8 +33,7 @@ if ($me && $_SERVER['REQUEST_METHOD'] === 'POST') {
             join_team($a, $me, (int) ($_POST['team_id'] ?? 0));
             flash('ok', 'You joined the team.');
         } elseif ($action === 'leave') {
-            leave_team($a, $sso);
-            flash('ok', 'You left the team.');
+            flash('ok', leave_team($a, $me));
         } elseif ($action === 'reserve') {
             $other = strtolower(trim((string) ($_POST['sso_user'] ?? '')));
             tx(fn() => reserve_slot($a, my_open_team($a, $sso), $other, $sso));
@@ -152,7 +151,8 @@ if ($team) {
         . '<p>Repository: <a href="' . h($team['repo_url']) . '">' . h($team['repo_url']) . '</a></p>';
     $mine = null;
     echo '<table><tr><th>Member</th><th>GitHub</th><th>Access</th></tr>';
-    foreach (team_members((int) $team['id']) as $m) {
+    $members = team_members((int) $team['id']);
+    foreach ($members as $m) {
         if ($m['sso_user'] === $sso) {
             $mine = $m;
         }
@@ -168,6 +168,12 @@ if ($team) {
         echo '<p class="err">Your GitHub invitation could not be sent. Contact the teacher.</p>';
     } else {
         echo '<p>Your GitHub invitation is being sent. Reload the page in a moment.</p>';
+    }
+    if ($size > 1) {
+        echo '<p class="muted">Wrong team? You can leave it as long as you haven\'t committed anything to the repository.</p><div class="actions">'
+            . confirm_button('leave', [], 'Leave team', "Leave the team “{$team['name']}”? You lose access to its repository."
+                . (count($members) === 1 ? ' You are its only member, so the team and its unused repository are deleted.' : ''), '', 'secondary')
+            . '</div>';
     }
     page_end();
     exit;
@@ -201,7 +207,7 @@ if ($size > 1) {
 echo '<p class="muted">' . ($size > 1
         ? 'Teammates then join your team from this page. The repository is created when the team is full, or earlier by any member, '
             . 'and is named after the members, e.g. <code>' . h(repo_name_for($a['slug'], [$sso, 'username2'])) . '</code>. '
-            . 'You can leave the team until then.'
+            . 'You can leave the team until you commit something to the repository.'
         : 'Your repository will be named <code>' . h(repo_name_for($a['slug'], [$sso])) . '</code>.') . '</p>'
     . '<button>' . ($size > 1 ? 'Create team' : 'Create my repository') . '</button></form></fieldset>';
 
@@ -240,7 +246,7 @@ if ($size > 1) {
                     : ($taken ? '<button disabled title="The free slots are reserved for other students">Reserved</button>'
                     : ($t['repo_url'] !== null
                         ? confirm_button('join', ['team_id' => $t['id']], 'Join', "“{$t['name']}” already has its repository. "
-                            . 'You will be invited to it, but you can\'t leave the team yourself afterwards; ask the teacher if needed.', '', '')
+                            . 'You will be invited to it. You can leave the team again only until you commit something to the repository.', '', '')
                         : '<form method="post">' . csrf_field()
                             . '<input type="hidden" name="action" value="join"><input type="hidden" name="team_id" value="' . $t['id'] . '">'
                             . '<button>Join</button></form>')))

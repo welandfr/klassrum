@@ -54,6 +54,12 @@ function person(string $sso, ?string $githubLogin = null): string
     return $sso . ($name !== null ? " – $name" : '') . ($githubLogin !== null ? " ($githubLogin)" : '');
 }
 
+/** The user's real name, or '' if not known. */
+function person_name(string $sso): string
+{
+    return (string) (q('SELECT display_name FROM people WHERE sso_user = ?', [$sso])->fetchColumn() ?: '');
+}
+
 function team_members(int $teamId): array
 {
     return q('SELECT m.*, u.github_login FROM team_members m LEFT JOIN users u USING (sso_user)
@@ -580,4 +586,122 @@ function retry_failed_invites(int $assignmentId): array
         invite_member((int) $r['team_id'], $r['sso_user']) ? $ok++ : $failed++;
     }
     return [$ok, $failed];
+}
+
+/** At most this many pages of 100 commits are read per repo for the commit statistics. */
+const STATS_MAX_PAGES = 20;
+
+const STATS_QUERY = <<<'GRAPHQL'
+query ($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef {
+      target {
+        ... on Commit {
+          history(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              additions
+              deletions
+              committedDate
+              messageHeadline
+              parents { totalCount }
+              author { name email user { databaseId } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+GRAPHQL;
+
+/**
+ * The commits on the default branch of each of the assignment's repos, newest first, read
+ * from GitHub. A repo that can't be read gets an error instead, so it never looks unused.
+ * @return array<int,array{error:?string,truncated:bool,commits:list<array>}> by team id
+ */
+function repo_commits(array $a): array
+{
+    $teams = q('SELECT id, org, repo_name FROM teams WHERE assignment_id = ? AND repo_url IS NOT NULL', [$a['id']])->fetchAll();
+    $out = $pending = [];
+    foreach ($teams as $t) {
+        $out[(int) $t['id']] = ['error' => null, 'truncated' => false, 'commits' => []];
+        $pending[(int) $t['id']] = ['owner' => $t['org'], 'name' => $t['repo_name'], 'after' => null];
+    }
+    for ($page = 1; $pending; $page++) {
+        $next = [];
+        foreach (gh_graphql_many($a['org'], STATS_QUERY, $pending) as $id => [$s, $body]) {
+            if ($s !== 200 || !isset($body['data']['repository'])) {
+                $out[$id]['error'] = $body['errors'][0]['message'] ?? $body['message'] ?? ($s ? "HTTP $s" : 'network error');
+                continue;
+            }
+            $history = $body['data']['repository']['defaultBranchRef']['target']['history'] ?? null;
+            if ($history === null) {
+                continue;  // empty repo
+            }
+            array_push($out[$id]['commits'], ...$history['nodes']);
+            if ($history['pageInfo']['hasNextPage']) {
+                if ($page < STATS_MAX_PAGES) {
+                    $next[$id] = ['after' => $history['pageInfo']['endCursor']] + $pending[$id];
+                } else {
+                    $out[$id]['truncated'] = true;
+                }
+            }
+        }
+        $pending = $next;
+    }
+    return $out;
+}
+
+/**
+ * Commit statistics per team and member for the assignment's repos. Counts the commits on the
+ * default branch, without merge commits and without the initial commit from the template (a
+ * commit without parents that no member authored). Commits are matched to members by the GitHub
+ * account of the commit's author; the rest, e.g. made with an email address GitHub doesn't know,
+ * are collected under "other" with their author names.
+ * @param ?array $commits repo_commits() result, for tests
+ * @return array<int,array{error:?string,truncated:bool,commits:int,last:?array{date:string,message:string},
+ *     members:array<string,array{commits:int,additions:int,deletions:int,last:?string}>,
+ *     other:array{commits:int,additions:int,deletions:int,last:?string,authors:array<string,int>}}> by team id
+ */
+function commit_stats(array $a, ?array $commits = null): array
+{
+    $zero = ['commits' => 0, 'additions' => 0, 'deletions' => 0, 'last' => null];
+    $members = $byGithubId = [];
+    $rows = q('SELECT m.team_id, m.sso_user, u.github_id FROM team_members m LEFT JOIN users u USING (sso_user)
+               WHERE m.assignment_id = ? ORDER BY m.joined_at', [$a['id']])->fetchAll();
+    foreach ($rows as $r) {
+        $members[(int) $r['team_id']][$r['sso_user']] = $zero;
+        if ($r['github_id'] !== null) {
+            $byGithubId[(int) $r['team_id']][(int) $r['github_id']] = $r['sso_user'];
+        }
+    }
+    $stats = [];
+    foreach ($commits ?? repo_commits($a) as $id => $repo) {
+        $st = ['error' => $repo['error'], 'truncated' => $repo['truncated'], 'commits' => 0, 'last' => null,
+            'members' => $members[$id] ?? [], 'other' => $zero + ['authors' => []]];
+        foreach ($repo['commits'] as $c) {
+            $sso = $byGithubId[$id][$c['author']['user']['databaseId'] ?? 0] ?? null;
+            $parents = $c['parents']['totalCount'];
+            if ($parents > 1 || ($parents === 0 && $sso === null)) {
+                continue;
+            }
+            $st['commits']++;
+            $st['last'] ??= ['date' => $c['committedDate'], 'message' => $c['messageHeadline']];
+            if ($sso !== null) {
+                $who = &$st['members'][$sso];
+            } else {
+                $who = &$st['other'];
+                $author = trim(($c['author']['name'] ?? '') . ' <' . ($c['author']['email'] ?? '') . '>');
+                $who['authors'][$author] = ($who['authors'][$author] ?? 0) + 1;
+            }
+            $who['commits']++;
+            $who['additions'] += $c['additions'];
+            $who['deletions'] += $c['deletions'];
+            $who['last'] ??= $c['committedDate'];
+            unset($who);
+        }
+        $stats[$id] = $st;
+    }
+    return $stats;
 }

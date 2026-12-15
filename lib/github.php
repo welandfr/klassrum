@@ -167,21 +167,16 @@ function check_org_base_permission(string $org): void
 }
 
 /**
- * Several GETs as the app installation on the org, run in parallel (20 at a time, well under
- * GitHub's concurrency limit). Redirects are followed, so renamed repos resolve.
- * @param array<string,string> $paths key => API path
+ * Runs prepared requests in parallel (20 at a time, well under GitHub's concurrency limit).
+ * @param array<string,CurlHandle> $handles key => handle from http_handle()
  * @return array<string,array{0:int,1:mixed}> key => [HTTP status (0 on network error), decoded body]
  */
-function gh_get_many(string $org, array $paths): array
+function http_many(array $handles): array
 {
-    $headers = gh_headers(gh_token($org));
     $results = [];
-    foreach (array_chunk($paths, 20, true) as $chunk) {
+    foreach (array_chunk($handles, 20, true) as $chunk) {
         $mh = curl_multi_init();
-        $handles = [];
-        foreach ($chunk as $key => $path) {
-            $handles[$key] = $ch = http_handle('GET', 'https://api.github.com' . $path, null, $headers);
-            curl_setopt_array($ch, [CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 3]);
+        foreach ($chunk as $ch) {
             curl_multi_add_handle($mh, $ch);
         }
         do {
@@ -190,7 +185,7 @@ function gh_get_many(string $org, array $paths): array
                 curl_multi_select($mh);
             }
         } while ($running);
-        foreach ($handles as $key => $ch) {
+        foreach ($chunk as $key => $ch) {
             $raw = curl_multi_getcontent($ch);
             $results[$key] = [curl_errno($ch) ? 0 : curl_getinfo($ch, CURLINFO_RESPONSE_CODE),
                 $raw === '' || $raw === null ? null : json_decode($raw, true)];
@@ -199,6 +194,38 @@ function gh_get_many(string $org, array $paths): array
         curl_multi_close($mh);
     }
     return $results;
+}
+
+/**
+ * Several GETs as the app installation on the org, run in parallel. Redirects are followed,
+ * so renamed repos resolve.
+ * @param array<string,string> $paths key => API path
+ * @return array<string,array{0:int,1:mixed}> key => [HTTP status (0 on network error), decoded body]
+ */
+function gh_get_many(string $org, array $paths): array
+{
+    $headers = gh_headers(gh_token($org));
+    $handles = [];
+    foreach ($paths as $key => $path) {
+        $handles[$key] = $ch = http_handle('GET', 'https://api.github.com' . $path, null, $headers);
+        curl_setopt_array($ch, [CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 3]);
+    }
+    return http_many($handles);
+}
+
+/**
+ * One GraphQL query with several sets of variables, as the app installation on the org, run in parallel.
+ * @param array<string,array> $variables key => the query's variables
+ * @return array<string,array{0:int,1:mixed}> key => [HTTP status (0 on network error), decoded body]
+ */
+function gh_graphql_many(string $org, string $query, array $variables): array
+{
+    $headers = gh_headers(gh_token($org));
+    $handles = [];
+    foreach ($variables as $key => $vars) {
+        $handles[$key] = http_handle('POST', 'https://api.github.com/graphql', ['query' => $query, 'variables' => $vars], $headers);
+    }
+    return http_many($handles);
 }
 
 /** Calls the API as the app installation on the given org. */

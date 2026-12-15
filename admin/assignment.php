@@ -157,6 +157,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Commit statistics are read from GitHub on request (?stats=1, or ?stats=csv for a download).
+$stats = $statsError = null;
+if ($a && isset($_GET['stats'])) {
+    try {
+        $stats = commit_stats($a);
+    } catch (RuntimeException $e) {
+        $statsError = $e->getMessage();
+    }
+    if ($_GET['stats'] === 'csv' && $stats !== null) {
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="' . $a['slug'] . '-commits.csv"');
+        $out = fopen('php://output', 'w');
+        fwrite($out, "\xEF\xBB\xBF");  // BOM, so Excel reads it as UTF-8
+        // Team names, author names and commit messages are the students' text: keep spreadsheets from running it as a formula.
+        $put = fn(array $row) => fputcsv($out, array_map(
+            fn($v) => is_string($v) && $v !== '' && str_contains("=+-@\t\r", $v[0]) ? "'" . $v : $v, $row), ',', '"', '');
+        $put(['team', 'repository', 'username', 'name', 'github', 'commits', 'lines_added', 'lines_removed', 'last_commit',
+            'team_commits', 'team_last_commit', 'team_last_message', 'error']);
+        foreach (q('SELECT * FROM teams WHERE assignment_id = ? ORDER BY name', [$a['id']])->fetchAll() as $t) {
+            $st = $stats[$t['id']] ?? null;
+            $error = $st['error'] ?? null;
+            if ($error !== null) {
+                $st = null;  // unknown, not zero
+            }
+            $teamCols = [$st['commits'] ?? '', $st['last']['date'] ?? '', $st['last']['message'] ?? '', $error ?? ''];
+            foreach (team_members((int) $t['id']) as $m) {
+                $ms = $st['members'][$m['sso_user']] ?? null;
+                $put([$t['name'], $t['repo_name'], $m['sso_user'], person_name($m['sso_user']), $m['github_login'],
+                    $ms['commits'] ?? '', $ms['additions'] ?? '', $ms['deletions'] ?? '', $ms['last'] ?? '', ...$teamCols]);
+            }
+            if ($st && $st['other']['commits']) {
+                $o = $st['other'];
+                $put([$t['name'], $t['repo_name'], '', 'Other authors: ' . implode(', ', array_keys($o['authors'])), '',
+                    $o['commits'], $o['additions'], $o['deletions'], $o['last'], ...$teamCols]);
+            }
+        }
+        exit;
+    }
+}
+
+/** "12 commits · +340 −20 · last 2026-12-10" for a member's (or the other authors') statistics. */
+function stats_line(array $s): string
+{
+    return $s['commits'] === 0 ? 'no commits'
+        : $s['commits'] . ($s['commits'] === 1 ? ' commit' : ' commits') . " · +{$s['additions']} −{$s['deletions']} · last " . stats_date($s['last']);
+}
+
+/** The day of a commit, with the exact time as a tooltip. HTML. */
+function stats_date(string $iso): string
+{
+    return '<span title="' . h($iso) . '">' . date('Y-m-d', strtotime($iso)) . '</span>';
+}
+
 // A new assignment can start as a copy of an old one (?copy=id): its settings, not its teams.
 $copy = !$a && isset($_GET['copy'])
     ? q('SELECT * FROM assignments WHERE id = ? AND owner = ?', [(int) $_GET['copy'], $me])->fetch() : null;
@@ -269,9 +322,33 @@ if ($a) {
             echo '<p class="err">Could not compare with GitHub: ' . h($e->getMessage()) . '</p>';
         }
 
+        echo '<form class="actions"><input type="hidden" name="id" value="' . $a['id'] . '">'
+            . '<button name="stats" value="1" class="secondary">' . ($stats === null ? 'Show commit statistics' : 'Refresh commit statistics') . '</button>'
+            . ($stats !== null ? '<a href="' . h(url('admin/assignment.php?id=' . $a['id'] . '&stats=csv')) . '">Download as CSV</a>' : '') . '</form>';
+        if ($statsError !== null) {
+            echo '<p class="err">Could not read the commits from GitHub: ' . h($statsError) . '</p>';
+        } elseif ($stats !== null) {
+            $read = array_filter($stats, fn($st) => $st['error'] === null);
+            $active = count(array_filter($read, fn($st) => $st['commits'] > 0));
+            $memberStats = array_merge(...array_values(array_map(fn($st) => array_values($st['members']), $read)));
+            $other = array_sum(array_map(fn($st) => $st['other']['commits'], $read));
+            $failed = count($stats) - count($read);
+            echo '<fieldset><legend>Commit statistics</legend><ul>'
+                . "<li><b>$active</b> of " . count($read) . ' repositories have commits after the initial one.</li>'
+                . '<li><b>' . count(array_filter($memberStats, fn($m) => $m['commits'] > 0)) . '</b> of ' . count($memberStats)
+                . ' students in those teams have commits of their own.</li>'
+                . '<li>' . array_sum(array_column($read, 'commits')) . ' commits in total'
+                . ($other ? ", of which $other by other authors: not matched to a member's GitHub account, e.g. made with an "
+                    . 'email address that isn\'t added to it' : '') . '.</li>'
+                . ($failed ? "<li class=\"err\">Repositories that could not be read: $failed</li>" : '')
+                . '</ul><p class="muted">Counted on each repository\'s default branch, without merge commits and the initial commit '
+                . 'from the template. Lines are added (+) and removed (−).</p></fieldset>';
+        }
+
         echo '<table><tr><th>Team</th><th>Repository</th><th>Members</th><th></th></tr>';
         foreach ($teams as $t) {
             $tm = team_members((int) $t['id']);
+            $st = $stats[$t['id']] ?? null;
             // Only offered for the last member, so a repo is never deleted under other students.
             $deleteRepo = count($tm) === 1 && $t['repo_url'] !== null
                 ? '<label><input type="checkbox" name="delete_repo" value="1"> Delete the repo ' . h($t['repo_name'])
@@ -280,8 +357,14 @@ if ($a) {
             $members = array_map(fn($m) => h(person($m['sso_user'], $m['github_login'] ?? '?'))
                 . ($m['invite_status'] === 'failed' ? ' <span class="err" title="' . h($m['invite_error']) . '">invite failed</span>' : '')
                 . ' ' . confirm_button('remove_member', ['team_id' => $t['id'], 'sso_user' => $m['sso_user']], 'remove',
-                    "Remove {$m['sso_user']} from “{$t['name']}”? Their access to the repo on GitHub is removed too.", $deleteRepo),
+                    "Remove {$m['sso_user']} from “{$t['name']}”? Their access to the repo on GitHub is removed too.", $deleteRepo)
+                . (isset($st['members'][$m['sso_user']]) && $st['error'] === null
+                    ? '<br><small class="muted">' . stats_line($st['members'][$m['sso_user']]) . '</small>' : ''),
                 $tm);
+            if ($st && $st['other']['commits']) {
+                $members[] = '<span class="muted">Other authors: ' . h(implode(', ', array_keys($st['other']['authors']))) . '</span>'
+                    . '<br><small class="muted">' . stats_line($st['other']) . '</small>';
+            }
             foreach (team_reservations((int) $t['id']) as $r) {
                 $members[] = '<span class="muted">' . h(person($r)) . ' (reserved, not joined)</span> <form method="post" style="display:inline">'
                     . csrf_field() . '<input type="hidden" name="action" value="unreserve"><input type="hidden" name="team_id" value="' . $t['id'] . '">'
@@ -292,7 +375,11 @@ if ($a) {
                     : ($t['creating_since'] !== null ? '<span class="muted">being created</span>'
                         : '<span class="muted">waiting for members</span> <form method="post" style="display:inline">' . csrf_field()
                             . '<input type="hidden" name="action" value="create_repo"><input type="hidden" name="team_id" value="' . $t['id'] . '">'
-                            . '<button class="small">Create repo</button></form>')) . '</td>'
+                            . '<button class="small">Create repo</button></form>'))
+                . ($st === null ? '' : '<br><small class="' . ($st['error'] !== null ? 'err">Could not be read: ' . h($st['error'])
+                    : 'muted">' . ($st['commits'] === 0 ? 'no commits' : $st['commits'] . ($st['truncated'] ? '+' : '')
+                        . ($st['commits'] === 1 ? ' commit' : ' commits') . ' · last ' . stats_date($st['last']['date'])
+                        . ': ' . h($st['last']['message']))) . '</small>') . '</td>'
                 . '<td>' . implode('<br>', $members) . '</td><td>'
                 . confirm_button('delete_team', ['team_id' => $t['id']], 'Delete team',
                     "Delete the team “{$t['name']}” from the app? Its members can then create or join another team. The repo stays on GitHub.")

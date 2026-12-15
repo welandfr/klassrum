@@ -204,9 +204,9 @@ if ($a && isset($_GET['stats'])) {
         $put = fn(array $row) => fputcsv($out, array_map(
             fn($v) => is_string($v) && $v !== '' && str_contains("=+-@\t\r", $v[0]) ? "'" . $v : $v, $row), ',', '"', '');
         $put($perTeam
-            ? ['team', 'repository', 'members', 'usernames', 'commits', 'commits_per_member', 'lines_added', 'lines_removed',
+            ? ['team', 'repository', 'repository_url', 'members', 'usernames', 'commits', 'commits_per_member', 'lines_added', 'lines_removed',
                 'last_commit', 'last_message', 'other_commits', 'other_authors', 'error']
-            : ['username', 'name', 'github', 'team', 'repository', 'commits', 'lines_added', 'lines_removed', 'last_commit',
+            : ['username', 'name', 'github', 'team', 'repository', 'repository_url', 'commits', 'lines_added', 'lines_removed', 'last_commit',
                 'team_commits', 'team_other_commits', 'team_last_commit', 'team_last_message', 'error']);
         foreach (q('SELECT * FROM teams WHERE assignment_id = ? ORDER BY name', [$a['id']])->fetchAll() as $t) {
             $st = $stats[$t['id']] ?? null;
@@ -217,7 +217,7 @@ if ($a && isset($_GET['stats'])) {
             $tm = team_members((int) $t['id']);
             if ($perTeam) {
                 $all = $st ? [...array_values($st['members']), $st['other']] : [];
-                $put([$t['name'], $t['repo_name'],
+                $put([$t['name'], $t['repo_name'], $t['repo_url'] ?? '',
                     implode(', ', array_map(fn($m) => person_name($m['sso_user']) ?: $m['sso_user'], $tm)),
                     implode(', ', array_column($tm, 'sso_user')),
                     $st['commits'] ?? '',
@@ -229,7 +229,7 @@ if ($a && isset($_GET['stats'])) {
             }
             foreach ($tm as $m) {
                 $ms = $st['members'][$m['sso_user']] ?? null;
-                $put([$m['sso_user'], person_name($m['sso_user']), $m['github_login'], $t['name'], $t['repo_name'],
+                $put([$m['sso_user'], person_name($m['sso_user']), $m['github_login'], $t['name'], $t['repo_name'], $t['repo_url'] ?? '',
                     $ms['commits'] ?? '', $ms['additions'] ?? '', $ms['deletions'] ?? '', $ms['last'] ?? '',
                     $st['commits'] ?? '', $st['other']['commits'] ?? '', $st['last']['date'] ?? '', $st['last']['message'] ?? '', $error ?? '']);
             }

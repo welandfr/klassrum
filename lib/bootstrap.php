@@ -277,6 +277,24 @@ function deployed_commit(): ?string
     return preg_match('/^[0-9a-f]{40}$/', $head) ? $head : null;
 }
 
+/**
+ * The commit's date as a Unix timestamp, or null if unknown. Read from the commit object itself
+ * while it is a loose file; after git gc it is in a pack, and git is asked instead, if it can be run.
+ */
+function deployed_commit_date(string $commit): ?int
+{
+    $raw = @file_get_contents(APP_DIR . '/.git/objects/' . substr($commit, 0, 2) . '/' . substr($commit, 2));
+    $object = $raw === false ? '' : (string) @gzuncompress($raw);
+    if (preg_match('/^committer .* (\d+) [+-]\d{4}$/m', $object, $m)) {
+        return (int) $m[1];
+    }
+    if (function_exists('exec')) {
+        $time = @exec('git -C ' . escapeshellarg(APP_DIR) . ' show -s --format=%ct ' . $commit . ' 2>/dev/null');
+        return ctype_digit((string) $time) ? (int) $time : null;
+    }
+    return null;
+}
+
 function page_start(string $title): void
 {
     echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -298,7 +316,8 @@ function page_start(string $title): void
         . '<p>By Fredrik Welander.</p>'
         . '<p>Free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3</a> or later.</p>'
         . '<p>Source: <a href="' . APP_REPO . '">' . h(substr(APP_REPO, 8)) . '</a></p>'
-        . (($commit = deployed_commit()) ? '<p>Version: <a href="' . APP_REPO . '/commit/' . $commit . '">' . substr($commit, 0, 7) . '</a></p>' : '')
+        . (($commit = deployed_commit()) ? '<p>Version: <a href="' . APP_REPO . '/commit/' . $commit . '">' . substr($commit, 0, 7) . '</a>'
+            . (($time = deployed_commit_date($commit)) ? ' (' . date('Y-m-d', $time) . ')' : '') . '</p>' : '')
         . '</div></details></span></div></header><main><h1>' . h($title) . '</h1>';
     foreach ($_SESSION['flash'] ?? [] as [$type, $msg]) {
         echo '<p class="' . h($type) . '">' . h($msg) . '</p>';
